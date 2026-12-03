@@ -1,12 +1,19 @@
 import AppKit
 import Foundation
 
+struct PodcastMetadata {
+    let showName: String?
+    let creatorName: String?
+    let artwork: NSImage?
+}
+
 final class LyricsFetcher {
     static let shared = LyricsFetcher()
 
     private let cacheQueue = DispatchQueue(label: "com.magictorchbar.lyricscache")
     private var lyricsCache: [String: [LyricLine]] = [:]
     private var artworkCache: [String: NSImage] = [:]
+    private var podcastMetaCache: [String: PodcastMetadata] = [:]
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -79,7 +86,224 @@ final class LyricsFetcher {
         artist: String,
         completion: @escaping (NSImage?) -> Void
     ) {
-        let key = cacheKey(title: title, artist: artist)
+        let term = [artist, title]
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .joined(separator: " ")
+        guard !term.isEmpty else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        fetchiTunesArtwork(
+            term: term,
+            entity: "song",
+            key: cacheKey(title: title, artist: artist),
+            completion: completion
+        )
+    }
+
+    func fetchPodcastMetadata(
+        episodeTitle: String,
+        showHint: String,
+        collectionID: Int? = nil,
+        completion: @escaping (PodcastMetadata?) -> Void
+    ) {
+        let cleanTitle = episodeTitle
+            .replacingOccurrences(of: "…", with: "")
+            .replacingOccurrences(of: "...", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanShow = showHint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = "podcastMeta|\(collectionID.map(String.init) ?? "")|\(cleanTitle.lowercased())|\(cleanShow.lowercased())"
+
+        if let cached = cacheQueue.sync(execute: { podcastMetaCache[key] }) {
+            DispatchQueue.main.async {
+                completion(cached)
+            }
+            return
+        }
+
+        let finish: (PodcastMetadata?) -> Void = { [weak self] meta in
+            if let meta {
+                self?.cacheQueue.sync { self?.podcastMetaCache[key] = meta }
+            }
+            DispatchQueue.main.async { completion(meta) }
+        }
+
+        if let collectionID {
+            lookupPodcastShow(
+                collectionID: collectionID,
+                fallbackShow: cleanShow.isEmpty ? nil : cleanShow,
+                fallbackArtURLString: nil
+            ) { [weak self] meta in
+                if let meta, meta.artwork != nil {
+                    finish(meta)
+                } else if !cleanTitle.isEmpty {
+                    self?.searchPodcastEpisodeMetadata(cleanTitle: cleanTitle) { epMeta in
+                        finish(epMeta ?? meta)
+                    }
+                } else {
+                    finish(meta)
+                }
+            }
+            return
+        }
+
+        if !cleanTitle.isEmpty {
+            searchPodcastEpisodeMetadata(cleanTitle: cleanTitle) { [weak self] meta in
+                if let meta {
+                    finish(meta)
+                } else if !cleanShow.isEmpty {
+                    self?.searchPodcastShowMetadata(showQuery: cleanShow, completion: finish)
+                } else {
+                    finish(nil)
+                }
+            }
+        } else if !cleanShow.isEmpty {
+            searchPodcastShowMetadata(showQuery: cleanShow, completion: finish)
+        } else {
+            DispatchQueue.main.async { completion(nil) }
+        }
+    }
+
+    private func searchPodcastEpisodeMetadata(
+        cleanTitle: String,
+        completion: @escaping (PodcastMetadata?) -> Void
+    ) {
+        guard var components = URLComponents(string: "https://itunes.apple.com/search") else {
+            completion(nil)
+            return
+        }
+        components.queryItems = [
+            URLQueryItem(name: "term", value: cleanTitle),
+            URLQueryItem(name: "entity", value: "podcastEpisode"),
+            URLQueryItem(name: "limit", value: "5")
+        ]
+        guard let url = components.url else {
+            completion(nil)
+            return
+        }
+
+        session.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self,
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = json["results"] as? [[String: Any]],
+                  !results.isEmpty else {
+                completion(nil)
+                return
+            }
+
+            let targetLower = cleanTitle.lowercased()
+            let best = results.first { item in
+                let track = (item["trackName"] as? String ?? "").lowercased()
+                return !track.isEmpty && (track == targetLower || track.contains(targetLower) || targetLower.contains(track))
+            } ?? results[0]
+
+            let epShow = best["collectionName"] as? String
+            let epArtStr = (best["artworkUrl600"] as? String)
+                ?? (best["artworkUrl160"] as? String)
+                ?? (best["artworkUrl100"] as? String)
+
+            if let collectionID = best["collectionId"] as? Int {
+                self.lookupPodcastShow(collectionID: collectionID, fallbackShow: epShow, fallbackArtURLString: epArtStr, completion: completion)
+            } else {
+                self.downloadArtwork(urlString: epArtStr) { image in
+                    completion(PodcastMetadata(showName: epShow, creatorName: nil, artwork: image))
+                }
+            }
+        }.resume()
+    }
+
+    private func lookupPodcastShow(
+        collectionID: Int,
+        fallbackShow: String?,
+        fallbackArtURLString: String?,
+        completion: @escaping (PodcastMetadata?) -> Void
+    ) {
+        guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(collectionID)") else {
+            downloadArtwork(urlString: fallbackArtURLString) { image in
+                completion(PodcastMetadata(showName: fallbackShow, creatorName: nil, artwork: image))
+            }
+            return
+        }
+
+        session.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self else {
+                completion(nil)
+                return
+            }
+            if let data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let results = json["results"] as? [[String: Any]],
+               let first = results.first {
+                let showName = (first["collectionName"] as? String) ?? fallbackShow
+                let creatorName = first["artistName"] as? String
+                let artStr = (first["artworkUrl600"] as? String)
+                    ?? (first["artworkUrl100"] as? String)
+                    ?? fallbackArtURLString
+                self.downloadArtwork(urlString: artStr) { image in
+                    completion(PodcastMetadata(showName: showName, creatorName: creatorName, artwork: image))
+                }
+            } else {
+                self.downloadArtwork(urlString: fallbackArtURLString) { image in
+                    completion(PodcastMetadata(showName: fallbackShow, creatorName: nil, artwork: image))
+                }
+            }
+        }.resume()
+    }
+
+    private func searchPodcastShowMetadata(
+        showQuery: String,
+        completion: @escaping (PodcastMetadata?) -> Void
+    ) {
+        guard var components = URLComponents(string: "https://itunes.apple.com/search") else {
+            completion(nil)
+            return
+        }
+        components.queryItems = [
+            URLQueryItem(name: "term", value: showQuery),
+            URLQueryItem(name: "entity", value: "podcast"),
+            URLQueryItem(name: "limit", value: "3")
+        ]
+        guard let url = components.url else {
+            completion(nil)
+            return
+        }
+
+        session.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self,
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = json["results"] as? [[String: Any]],
+                  let first = results.first else {
+                completion(nil)
+                return
+            }
+            let showName = first["collectionName"] as? String
+            let creatorName = first["artistName"] as? String
+            let artStr = (first["artworkUrl600"] as? String) ?? (first["artworkUrl100"] as? String)
+            self.downloadArtwork(urlString: artStr) { image in
+                completion(PodcastMetadata(showName: showName, creatorName: creatorName, artwork: image))
+            }
+        }.resume()
+    }
+
+    private func downloadArtwork(urlString: String?, completion: @escaping (NSImage?) -> Void) {
+        guard let urlString,
+              let url = URL(string: urlString.replacingOccurrences(of: "100x100bb", with: "256x256bb")) else {
+            completion(nil)
+            return
+        }
+        session.dataTask(with: url) { imgData, _, _ in
+            completion(imgData.flatMap { NSImage(data: $0) })
+        }.resume()
+    }
+
+    private func fetchiTunesArtwork(
+        term: String,
+        entity: String,
+        key: String,
+        completion: @escaping (NSImage?) -> Void
+    ) {
         if let cached = cacheQueue.sync(execute: { artworkCache[key] }) {
             DispatchQueue.main.async {
                 completion(cached)
@@ -87,17 +311,14 @@ final class LyricsFetcher {
             return
         }
 
-        let term = [artist, title]
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            .joined(separator: " ")
         guard var components = URLComponents(string: "https://itunes.apple.com/search") else {
             DispatchQueue.main.async { completion(nil) }
             return
         }
         components.queryItems = [
             URLQueryItem(name: "term", value: term),
-            URLQueryItem(name: "entity", value: "song"),
-            URLQueryItem(name: "limit", value: "1")
+            URLQueryItem(name: "entity", value: entity),
+            URLQueryItem(name: "limit", value: "3")
         ]
         guard let url = components.url else {
             DispatchQueue.main.async { completion(nil) }
@@ -108,8 +329,7 @@ final class LyricsFetcher {
             guard let data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let results = json["results"] as? [[String: Any]],
-                  let first = results.first,
-                  let artStr = first["artworkUrl100"] as? String,
+                  let artStr = results.compactMap({ ($0["artworkUrl600"] as? String) ?? ($0["artworkUrl100"] as? String) }).first,
                   let artURL = URL(string: artStr.replacingOccurrences(of: "100x100bb", with: "256x256bb")) else {
                 DispatchQueue.main.async { completion(nil) }
                 return

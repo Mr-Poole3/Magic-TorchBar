@@ -29,10 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             config.$isFullTakeoverEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isAppSwitcherEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isMusicLyricsEnabled.map { _ in () }.eraseToAnyPublisher(),
+            config.$isPodcastsEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isMuseEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isScreenshotEnabled.map { _ in () }.eraseToAnyPublisher()
         )
-        .dropFirst(6)
+        .dropFirst(7)
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in
             guard let self else { return }

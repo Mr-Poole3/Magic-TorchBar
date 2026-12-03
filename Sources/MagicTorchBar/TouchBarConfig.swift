@@ -23,6 +23,7 @@ final class TouchBarConfig: ObservableObject {
         static let fullTakeoverEnabled = "mtb.fullTakeoverEnabled"
         static let appSwitcherEnabled = "mtb.appSwitcherEnabled"
         static let musicLyricsEnabled = "mtb.musicLyricsEnabled"
+        static let podcastsEnabled = "mtb.podcastsEnabled"
         static let lyricsTimeOffset = "mtb.lyricsTimeOffset"
         static let museEnabled = "mtb.museEnabled"
         static let museMode = "mtb.museMode"
@@ -43,6 +44,10 @@ final class TouchBarConfig: ObservableObject {
 
     @Published var isMusicLyricsEnabled: Bool {
         didSet { UserDefaults.standard.set(isMusicLyricsEnabled, forKey: Keys.musicLyricsEnabled) }
+    }
+
+    @Published var isPodcastsEnabled: Bool {
+        didSet { UserDefaults.standard.set(isPodcastsEnabled, forKey: Keys.podcastsEnabled) }
     }
 
     @Published var lyricsTimeOffset: Double {
@@ -79,6 +84,7 @@ final class TouchBarConfig: ObservableObject {
             Keys.fullTakeoverEnabled: false,
             Keys.appSwitcherEnabled: true,
             Keys.musicLyricsEnabled: true,
+            Keys.podcastsEnabled: true,
             Keys.lyricsTimeOffset: 0.0,
             Keys.museEnabled: true,
             Keys.museMode: MuseMode.quickChat.rawValue,
@@ -88,6 +94,7 @@ final class TouchBarConfig: ObservableObject {
         self.isFullTakeoverEnabled = defaults.bool(forKey: Keys.fullTakeoverEnabled)
         self.isAppSwitcherEnabled = defaults.bool(forKey: Keys.appSwitcherEnabled)
         self.isMusicLyricsEnabled = defaults.bool(forKey: Keys.musicLyricsEnabled)
+        self.isPodcastsEnabled = defaults.bool(forKey: Keys.podcastsEnabled)
         self.lyricsTimeOffset = defaults.double(forKey: Keys.lyricsTimeOffset)
         self.isMuseEnabled = defaults.bool(forKey: Keys.museEnabled)
         self.museMode = MuseMode(rawValue: defaults.string(forKey: Keys.museMode) ?? "") ?? .quickChat

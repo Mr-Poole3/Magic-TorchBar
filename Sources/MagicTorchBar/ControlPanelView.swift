@@ -147,6 +147,18 @@ struct ControlPanelView: View {
                     .disabled(!config.isTouchBarEnabled)
                     .padding(.leading, 36)
                 }
+
+                Divider()
+
+                ButtonRow(
+                    icon: Image(systemName: "mic.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(.purple),
+                    title: "Apple 播客联动",
+                    subtitle: "播客播放时左侧显示封面、名称与博主，右侧支持后退 15s / 暂停 / 快进 30s",
+                    isOn: $config.isPodcastsEnabled,
+                    disabled: !config.isTouchBarEnabled
+                )
             }
             .padding(12)
             .background(Color(NSColor.controlBackgroundColor))

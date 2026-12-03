@@ -29,6 +29,11 @@ private extension NSTouchBarItem.Identifier {
     static let musicPlayPause = NSTouchBarItem.Identifier("com.magictorchbar.musicPlayPause")
     static let musicNext = NSTouchBarItem.Identifier("com.magictorchbar.musicNext")
     static let musicExit = NSTouchBarItem.Identifier("com.magictorchbar.musicExit")
+    static let podcastsTrackInfo = NSTouchBarItem.Identifier("com.magictorchbar.podcastsTrackInfo")
+    static let podcastsBack = NSTouchBarItem.Identifier("com.magictorchbar.podcastsBack")
+    static let podcastsPlayPause = NSTouchBarItem.Identifier("com.magictorchbar.podcastsPlayPause")
+    static let podcastsForward = NSTouchBarItem.Identifier("com.magictorchbar.podcastsForward")
+    static let podcastsExit = NSTouchBarItem.Identifier("com.magictorchbar.podcastsExit")
 }
 
 private enum TouchBarMode {
@@ -37,11 +42,13 @@ private enum TouchBarMode {
     case volumeSlider
     case expandedStrip
     case musicLyrics
+    case podcastsPlayer
 }
 
 final class TouchBarController: NSObject, NSTouchBarDelegate {
     private let service = SystemControlService.shared
     private let musicService = AppleMusicService.shared
+    private let podcastsService = ApplePodcastsService.shared
     private var touchBar: NSTouchBar?
 
     private weak var appSwitcherStack: NSStackView?
@@ -57,6 +64,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private var userDismissedMusicForTrackKey: String?
     private var lastObservedTrackKey: String?
     private var wasMusicPlaying = false
+    private var userDismissedPodcastsForKey: String?
+    private var lastObservedPodcastKey: String?
+    private var wasPodcastsPlaying = false
 
     private weak var customButton: NSButton?
     private weak var muteButton: NSButton?
@@ -67,6 +77,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private weak var musicArtistLabel: NSTextField?
     private weak var musicLyricsView: LyricsKaraokeView?
     private weak var musicPlayPauseButton: NSButton?
+    private weak var podcastsArtworkView: NSImageView?
+    private weak var podcastsTitleLabel: NSTextField?
+    private weak var podcastsShowLabel: NSTextField?
+    private weak var podcastsPlayPauseButton: NSButton?
 
     private(set) var isPresented = false
     var currentAction: CustomButtonAction = .muse {
@@ -80,6 +94,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         setupWorkspaceObservers()
         musicService.onStateChanged = { [weak self] in
             self?.handleMusicStateChanged()
+        }
+        podcastsService.onStateChanged = { [weak self] in
+            self?.handlePodcastsStateChanged()
         }
     }
 
@@ -97,6 +114,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             || config.isScreenshotEnabled
             || config.isFullTakeoverEnabled
             || config.isMusicLyricsEnabled
+            || config.isPodcastsEnabled
         guard config.isTouchBarEnabled && hasActiveItems else {
             dismiss()
             return
@@ -104,6 +122,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
         if !config.isMusicLyricsEnabled {
             userDismissedMusicForTrackKey = nil
+        }
+        if !config.isPodcastsEnabled {
+            userDismissedPodcastsForKey = nil
         }
 
         if isPresented {
@@ -122,11 +143,13 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         } else {
             musicService.stopMonitoring()
         }
+        if config.isPodcastsEnabled {
+            podcastsService.startMonitoring()
+        } else {
+            podcastsService.stopMonitoring()
+        }
 
-        let shouldShowMusic = config.isMusicLyricsEnabled
-            && musicService.isPlaying
-            && userDismissedMusicForTrackKey != musicService.currentTrack?.key
-        mode = shouldShowMusic ? .musicLyrics : .main
+        mode = preferredMediaMode(for: config) ?? .main
 
         let bar = buildTouchBar(with: config)
         touchBar = bar
@@ -140,7 +163,28 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         if mode == .musicLyrics {
             refreshMusicViews()
             startLyricsTimerIfNeeded()
+        } else if mode == .podcastsPlayer {
+            refreshPodcastsViews()
         }
+    }
+
+    private func isDismissed(_ dismissedKey: String?, currentKey: String?) -> Bool {
+        guard let dismissedKey else { return false }
+        return dismissedKey == currentKey
+    }
+
+    private func preferredMediaMode(for config: TouchBarConfig) -> TouchBarMode? {
+        if config.isMusicLyricsEnabled
+            && musicService.isPlaying
+            && !isDismissed(userDismissedMusicForTrackKey, currentKey: musicService.currentTrack?.key) {
+            return .musicLyrics
+        }
+        if config.isPodcastsEnabled
+            && podcastsService.isPlaying
+            && !isDismissed(userDismissedPodcastsForKey, currentKey: podcastsService.currentEpisode?.key) {
+            return .podcastsPlayer
+        }
+        return nil
     }
 
     func dismiss() {
@@ -150,6 +194,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         stopSyncTimer()
         stopLyricsTimer()
         musicService.stopMonitoring()
+        podcastsService.stopMonitoring()
         lastRenderedPIDs.removeAll()
         lastFocusedPID = nil
         appButtonsByPID.removeAll()
@@ -305,6 +350,16 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 .musicNext,
                 .musicExit
             ]
+
+        case .podcastsPlayer:
+            return [
+                .podcastsTrackInfo,
+                .flexibleSpace,
+                .podcastsBack,
+                .podcastsPlayPause,
+                .podcastsForward,
+                .podcastsExit
+            ]
         }
     }
 
@@ -323,6 +378,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         } else if newMode == .musicLyrics {
             refreshMusicViews()
             startLyricsTimerIfNeeded()
+        } else if newMode == .podcastsPlayer {
+            stopLyricsTimer()
+            refreshPodcastsViews()
         } else {
             stopLyricsTimer()
         }
@@ -565,22 +623,12 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             )
 
         case .musicPlayPause:
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            let symbol = musicService.isPlaying ? "pause.fill" : "play.fill"
-            let button = NSButton(
-                image: NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停") ?? NSImage(),
-                target: self,
-                action: #selector(handleMusicPlayPauseTapped)
+            return makePlayPauseItem(
+                identifier: identifier,
+                isPlaying: musicService.isPlaying,
+                action: #selector(handleMusicPlayPauseTapped),
+                buttonOut: &musicPlayPauseButton
             )
-            button.imagePosition = .imageOnly
-            button.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 36),
-                button.heightAnchor.constraint(equalToConstant: 30)
-            ])
-            musicPlayPauseButton = button
-            item.view = button
-            return item
 
         case .musicNext:
             return makeIconButton(
@@ -597,6 +645,44 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 symbolName: "xmark",
                 description: "退出歌词栏",
                 action: #selector(handleMusicExitTapped),
+                width: 28
+            )
+
+        case .podcastsTrackInfo:
+            return makePodcastsTrackInfoItem(identifier: identifier)
+
+        case .podcastsBack:
+            return makeIconButton(
+                identifier: identifier,
+                symbolName: "gobackward.15",
+                description: "倒回",
+                action: #selector(handlePodcastsBackTapped),
+                width: 34
+            )
+
+        case .podcastsPlayPause:
+            return makePlayPauseItem(
+                identifier: identifier,
+                isPlaying: podcastsService.isPlaying,
+                action: #selector(handlePodcastsPlayPauseTapped),
+                buttonOut: &podcastsPlayPauseButton
+            )
+
+        case .podcastsForward:
+            return makeIconButton(
+                identifier: identifier,
+                symbolName: "goforward.30",
+                description: "快进",
+                action: #selector(handlePodcastsForwardTapped),
+                width: 34
+            )
+
+        case .podcastsExit:
+            return makeIconButton(
+                identifier: identifier,
+                symbolName: "xmark",
+                description: "退出播客栏",
+                action: #selector(handlePodcastsExitTapped),
                 width: 28
             )
 
@@ -895,13 +981,23 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         service.launchSiri()
     }
 
-    // MARK: - Apple Music Lyrics Mode
+    // MARK: - Apple Music & Podcasts Player Modes
 
-    private func makeMusicTrackInfoItem(identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem {
+    private func makeMediaTrackInfoItem(
+        identifier: NSTouchBarItem.Identifier,
+        minWidth: CGFloat,
+        maxWidth: CGFloat,
+        clickAction: Selector,
+        artworkOut: inout NSImageView?,
+        titleOut: inout NSTextField?,
+        subtitleOut: inout NSTextField?
+    ) -> NSTouchBarItem {
         let item = NSCustomTouchBarItem(identifier: identifier)
 
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
+        container.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        container.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let artworkView = NSImageView()
         artworkView.imageScaling = .scaleProportionallyUpOrDown
@@ -918,14 +1014,14 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         titleLabel.maximumNumberOfLines = 1
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let artistLabel = NSTextField(labelWithString: "")
-        artistLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
-        artistLabel.textColor = NSColor.white.withAlphaComponent(0.65)
-        artistLabel.lineBreakMode = .byTruncatingTail
-        artistLabel.maximumNumberOfLines = 1
-        artistLabel.translatesAutoresizingMaskIntoConstraints = false
+        let subtitleLabel = NSTextField(labelWithString: "")
+        subtitleLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .regular)
+        subtitleLabel.textColor = NSColor.white.withAlphaComponent(0.65)
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.maximumNumberOfLines = 1
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let textStack = NSStackView(views: [titleLabel, artistLabel])
+        let textStack = NSStackView(views: [titleLabel, subtitleLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 0
@@ -935,7 +1031,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         container.addSubview(textStack)
 
         NSLayoutConstraint.activate([
-            container.widthAnchor.constraint(equalToConstant: 148),
+            container.widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth),
+            container.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth),
             container.heightAnchor.constraint(equalToConstant: 30),
 
             artworkView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
@@ -948,19 +1045,21 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             textStack.centerYAnchor.constraint(equalTo: container.centerYAnchor)
         ])
 
-        let click = NSClickGestureRecognizer(target: self, action: #selector(handleMusicTrackInfoTapped))
+        let click = NSClickGestureRecognizer(target: self, action: clickAction)
         container.addGestureRecognizer(click)
 
-        musicArtworkView = artworkView
-        musicTitleLabel = titleLabel
-        musicArtistLabel = artistLabel
-        refreshMusicViews()
+        artworkOut = artworkView
+        titleOut = titleLabel
+        subtitleOut = subtitleLabel
 
         item.view = container
         return item
     }
 
-    private func makeMusicLyricsItem(identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem {
+    private func makeKaraokeLyricsItem(
+        identifier: NSTouchBarItem.Identifier,
+        viewOut: inout LyricsKaraokeView?
+    ) -> NSTouchBarItem {
         let item = NSCustomTouchBarItem(identifier: identifier)
         let view = LyricsKaraokeView()
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -970,9 +1069,66 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             view.heightAnchor.constraint(equalToConstant: 30),
             view.widthAnchor.constraint(greaterThanOrEqualToConstant: 120)
         ])
-        musicLyricsView = view
-        refreshLyricsFrame()
+        viewOut = view
         item.view = view
+        return item
+    }
+
+    private func makePlayPauseItem(
+        identifier: NSTouchBarItem.Identifier,
+        isPlaying: Bool,
+        action: Selector,
+        buttonOut: inout NSButton?
+    ) -> NSTouchBarItem {
+        let item = NSCustomTouchBarItem(identifier: identifier)
+        let symbol = isPlaying ? "pause.fill" : "play.fill"
+        let button = NSButton(
+            image: NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停") ?? NSImage(),
+            target: self,
+            action: action
+        )
+        button.imagePosition = .imageOnly
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 36),
+            button.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        buttonOut = button
+        item.view = button
+        return item
+    }
+
+    private func makeMusicTrackInfoItem(identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem {
+        let item = makeMediaTrackInfoItem(
+            identifier: identifier,
+            minWidth: 148,
+            maxWidth: 148,
+            clickAction: #selector(handleMusicTrackInfoTapped),
+            artworkOut: &musicArtworkView,
+            titleOut: &musicTitleLabel,
+            subtitleOut: &musicArtistLabel
+        )
+        refreshMusicViews()
+        return item
+    }
+
+    private func makeMusicLyricsItem(identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem {
+        let item = makeKaraokeLyricsItem(identifier: identifier, viewOut: &musicLyricsView)
+        refreshLyricsFrame()
+        return item
+    }
+
+    private func makePodcastsTrackInfoItem(identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem {
+        let item = makeMediaTrackInfoItem(
+            identifier: identifier,
+            minWidth: 240,
+            maxWidth: 460,
+            clickAction: #selector(handlePodcastsTrackInfoTapped),
+            artworkOut: &podcastsArtworkView,
+            titleOut: &podcastsTitleLabel,
+            subtitleOut: &podcastsShowLabel
+        )
+        refreshPodcastsViews()
         return item
     }
 
@@ -988,21 +1144,62 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             userDismissedMusicForTrackKey = nil
         }
 
-        guard TouchBarConfig.shared.isMusicLyricsEnabled, isPresented else { return }
+        let config = TouchBarConfig.shared
+        guard config.isMusicLyricsEnabled, isPresented else { return }
 
         if musicService.isPlaying {
-            if mode != .musicLyrics && (resumedFromPause || userDismissedMusicForTrackKey != currentKey) {
+            if mode != .musicLyrics && (resumedFromPause || !isDismissed(userDismissedMusicForTrackKey, currentKey: currentKey)) {
                 userDismissedMusicForTrackKey = nil
                 switchMode(.musicLyrics)
                 return
             }
         } else if !musicService.isRunning && mode == .musicLyrics {
-            switchMode(.main)
+            if config.isPodcastsEnabled && podcastsService.isPlaying {
+                switchMode(.podcastsPlayer)
+            } else {
+                switchMode(.main)
+            }
             return
         }
 
         if mode == .musicLyrics {
             refreshMusicViews()
+        }
+    }
+
+    private func handlePodcastsStateChanged() {
+        let currentKey = podcastsService.currentEpisode?.key
+        let episodeChanged = (currentKey != lastObservedPodcastKey)
+        lastObservedPodcastKey = currentKey
+
+        let resumedFromPause = !wasPodcastsPlaying && podcastsService.isPlaying
+        wasPodcastsPlaying = podcastsService.isPlaying
+
+        if episodeChanged {
+            userDismissedPodcastsForKey = nil
+        }
+
+        let config = TouchBarConfig.shared
+        guard config.isPodcastsEnabled, isPresented else { return }
+
+        if podcastsService.isPlaying {
+            let musicActive = config.isMusicLyricsEnabled && musicService.isPlaying
+            if mode != .podcastsPlayer && (!musicActive || resumedFromPause) && (resumedFromPause || !isDismissed(userDismissedPodcastsForKey, currentKey: currentKey)) {
+                userDismissedPodcastsForKey = nil
+                switchMode(.podcastsPlayer)
+                return
+            }
+        } else if !podcastsService.isRunning && mode == .podcastsPlayer {
+            if config.isMusicLyricsEnabled && musicService.isPlaying {
+                switchMode(.musicLyrics)
+            } else {
+                switchMode(.main)
+            }
+            return
+        }
+
+        if mode == .podcastsPlayer {
+            refreshPodcastsViews()
         }
     }
 
@@ -1025,6 +1222,26 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         refreshLyricsFrame()
     }
 
+    private func refreshPodcastsViews() {
+        let episode = podcastsService.currentEpisode
+        podcastsTitleLabel?.stringValue = episode?.title ?? "Apple 播客"
+        podcastsShowLabel?.stringValue = episode?.subtitle ?? ""
+
+        if let artwork = podcastsService.currentArtwork {
+            podcastsArtworkView?.image = artwork
+        } else {
+            let podPath = "/System/Applications/Podcasts.app"
+            if FileManager.default.fileExists(atPath: podPath) {
+                podcastsArtworkView?.image = NSWorkspace.shared.icon(forFile: podPath)
+            } else {
+                podcastsArtworkView?.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Podcasts")
+            }
+        }
+
+        let symbol = podcastsService.isPlaying ? "pause.fill" : "play.fill"
+        podcastsPlayPauseButton?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停")
+    }
+
     private func startLyricsTimerIfNeeded() {
         stopLyricsTimer()
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
@@ -1041,6 +1258,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     }
 
     private func refreshLyricsFrame() {
+        guard mode == .musicLyrics else { return }
         let snapshot = musicService.currentLyricSnapshot()
         musicLyricsView?.update(text: snapshot.text, progress: snapshot.progress, lineKey: snapshot.lineKey)
     }
@@ -1063,6 +1281,27 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     @objc private func handleMusicExitTapped() {
         userDismissedMusicForTrackKey = musicService.currentTrack?.key
+        switchMode(.main)
+    }
+
+    @objc private func handlePodcastsTrackInfoTapped() {
+        podcastsService.activatePodcastsApp()
+    }
+
+    @objc private func handlePodcastsBackTapped() {
+        podcastsService.skipBackward()
+    }
+
+    @objc private func handlePodcastsPlayPauseTapped() {
+        podcastsService.playPause()
+    }
+
+    @objc private func handlePodcastsForwardTapped() {
+        podcastsService.skipForward()
+    }
+
+    @objc private func handlePodcastsExitTapped() {
+        userDismissedPodcastsForKey = podcastsService.currentEpisode?.key
         switchMode(.main)
     }
 }
