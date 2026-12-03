@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// identifier associates it with a Control Strip tray item.
 void MTB_PresentSystemModalTouchBar(NSTouchBar *touchBar, NSString * _Nullable identifier);
 
+/// Presents a system-wide modal Touch Bar with an explicit placement value
+/// (0 = app region alongside Control Strip, 1 = full Touch Bar takeover).
+void MTB_PresentSystemModalTouchBarWithPlacement(NSTouchBar *touchBar, NSInteger placement, NSString * _Nullable identifier);
+
 /// Dismisses a previously presented system-wide modal Touch Bar.
 void MTB_DismissSystemModalTouchBar(NSTouchBar *touchBar);
 

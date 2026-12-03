@@ -20,10 +20,13 @@ if [ ! -f "$BIN_PATH" ]; then
 fi
 
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR"
+mkdir -p "$MACOS_DIR" "$CONTENTS_DIR/Resources"
 
 cp "$BIN_PATH" "$MACOS_DIR/MagicTorchBar"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+if [ -f "$ROOT_DIR/Resources/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/Resources/AppIcon.icns" "$CONTENTS_DIR/Resources/AppIcon.icns"
+fi
 
 codesign --force --deep --sign - "$APP_DIR"
 

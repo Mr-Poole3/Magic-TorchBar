@@ -24,12 +24,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func bindConfig() {
-        Publishers.CombineLatest3(
-            config.$isTouchBarEnabled,
-            config.$isMuseEnabled,
-            config.$isScreenshotEnabled
+        Publishers.MergeMany(
+            config.$isTouchBarEnabled.map { _ in () }.eraseToAnyPublisher(),
+            config.$isFullTakeoverEnabled.map { _ in () }.eraseToAnyPublisher(),
+            config.$isAppSwitcherEnabled.map { _ in () }.eraseToAnyPublisher(),
+            config.$isMuseEnabled.map { _ in () }.eraseToAnyPublisher(),
+            config.$isScreenshotEnabled.map { _ in () }.eraseToAnyPublisher()
         )
-        .dropFirst()
+        .dropFirst(5)
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in
             guard let self else { return }

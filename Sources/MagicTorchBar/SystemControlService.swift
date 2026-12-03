@@ -34,10 +34,10 @@ enum CustomButtonAction: String, CaseIterable {
             let musePath = "/Applications/Muse.app"
             if FileManager.default.fileExists(atPath: musePath) {
                 let appIcon = NSWorkspace.shared.icon(forFile: musePath)
-                let resized = NSImage(size: NSSize(width: 20, height: 20))
+                let resized = NSImage(size: NSSize(width: 22, height: 22))
                 resized.lockFocus()
                 appIcon.draw(
-                    in: NSRect(x: 0, y: 0, width: 20, height: 20),
+                    in: NSRect(x: 0, y: 0, width: 22, height: 22),
                     from: .zero,
                     operation: .sourceOver,
                     fraction: 1.0
@@ -56,14 +56,32 @@ final class SystemControlService {
 
     // MARK: - Brightness
 
+    private func builtInDisplayID() -> CGDirectDisplayID {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 8)
+        var count: UInt32 = 0
+        if CGGetActiveDisplayList(8, &ids, &count) == .success {
+            for i in 0..<Int(count) where CGDisplayIsBuiltin(ids[i]) != 0 {
+                return ids[i]
+            }
+        }
+        return CGMainDisplayID()
+    }
+
     func getBrightness() -> Float {
         var value: Float = 0.5
-        _ = MTB_GetDisplayBrightness(CGMainDisplayID(), &value)
+        _ = MTB_GetDisplayBrightness(builtInDisplayID(), &value)
         return value
     }
 
     func setBrightness(_ value: Float) {
-        _ = MTB_SetDisplayBrightness(CGMainDisplayID(), value)
+        _ = MTB_SetDisplayBrightness(builtInDisplayID(), value)
+    }
+
+    @discardableResult
+    func stepBrightness(by delta: Float) -> Float {
+        let next = min(max(getBrightness() + delta, 0.0), 1.0)
+        setBrightness(next)
+        return next
     }
 
     // MARK: - Volume & Mute (CoreAudio)
@@ -102,6 +120,9 @@ final class SystemControlService {
 
     func setVolume(_ value: Float) {
         guard let deviceID = defaultOutputDeviceID() else { return }
+        if value > 0 && isMuted() {
+            setMuted(false)
+        }
         var volume = Float32(min(max(value, 0.0), 1.0))
         let size = UInt32(MemoryLayout<Float32>.size)
         var address = AudioObjectPropertyAddress(
@@ -110,6 +131,16 @@ final class SystemControlService {
             mElement: kAudioObjectPropertyElementMain
         )
         AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &volume)
+    }
+
+    @discardableResult
+    func stepVolume(by delta: Float) -> Float {
+        if delta > 0 && isMuted() {
+            setMuted(false)
+        }
+        let next = min(max(getVolume() + delta, 0.0), 1.0)
+        setVolume(next)
+        return next
     }
 
     func isMuted() -> Bool {
@@ -151,10 +182,42 @@ final class SystemControlService {
         NSWorkspace.shared.openApplication(at: siriURL, configuration: config)
     }
 
+    func openMissionControl() {
+        let url = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    func sendMediaKey(_ keyType: Int32) {
+        guard ensureAccessibilityPermission() else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            func postAuxKey(down: Bool) {
+                let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
+                let data1 = Int((keyType << 16) | ((down ? 0xA : 0xB) << 8))
+                let event = NSEvent.otherEvent(
+                    with: .systemDefined,
+                    location: .zero,
+                    modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: 0,
+                    context: nil,
+                    subtype: 8,
+                    data1: data1,
+                    data2: -1
+                )
+                event?.cgEvent?.post(tap: .cghidEventTap)
+            }
+
+            postAuxKey(down: true)
+            usleep(25_000)
+            postAuxKey(down: false)
+        }
+    }
+
     func performCustomAction(_ action: CustomButtonAction) {
         switch action {
         case .muse:
-            triggerMuseShortcut()
+            triggerMuseShortcut(mode: TouchBarConfig.shared.museMode)
         case .screenshotToClipboard:
             captureFocusedScreenFullscreen()
         case .sleepDisplay:
@@ -165,8 +228,97 @@ final class SystemControlService {
         }
     }
 
-    func triggerMuse() {
-        triggerMuseShortcut()
+    func triggerMuse(mode: MuseMode = TouchBarConfig.shared.museMode) {
+        triggerMuseShortcut(mode: mode)
+    }
+
+    func runningRegularApps() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+            .sorted { lhs, rhs in
+                let lhsIsFinder = lhs.bundleIdentifier == "com.apple.finder"
+                let rhsIsFinder = rhs.bundleIdentifier == "com.apple.finder"
+                if lhsIsFinder != rhsIsFinder {
+                    return lhsIsFinder
+                }
+                let lhsDate = lhs.launchDate ?? .distantFuture
+                let rhsDate = rhs.launchDate ?? .distantFuture
+                if lhsDate != rhsDate {
+                    return lhsDate < rhsDate
+                }
+                return lhs.processIdentifier < rhs.processIdentifier
+            }
+    }
+
+    func activateApplication(_ app: NSRunningApplication) {
+        if app.isHidden {
+            app.unhide()
+        }
+        if let bundleURL = app.bundleURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+                DispatchQueue.main.async {
+                    app.activate(options: [.activateIgnoringOtherApps])
+                }
+            }
+        } else {
+            app.activate(options: [.activateIgnoringOtherApps])
+        }
+    }
+
+    func minimizeOrHideApplication(_ app: NSRunningApplication) {
+        if AXIsProcessTrusted() {
+            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            var focusedWindow: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWindow)
+            if result == .success, let window = focusedWindow {
+                let windowElement = window as! AXUIElement
+                let setResult = AXUIElementSetAttributeValue(
+                    windowElement,
+                    kAXMinimizedAttribute as CFString,
+                    kCFBooleanTrue
+                )
+                if setResult == .success {
+                    return
+                }
+            }
+        }
+        app.hide()
+    }
+
+    func hasVisibleWindow(for app: NSRunningApplication) -> Bool {
+        guard !app.isHidden && !app.isTerminated else { return false }
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return !app.isHidden
+        }
+
+        let targetPID = app.processIdentifier
+        for dict in windowList {
+            guard let ownerPID = dict[kCGWindowOwnerPID as String] as? Int32,
+                  ownerPID == targetPID,
+                  let layer = dict[kCGWindowLayer as String] as? Int,
+                  layer == 0,
+                  let bounds = dict[kCGWindowBounds as String] as? [String: Any],
+                  let width = bounds["Width"] as? CGFloat,
+                  let height = bounds["Height"] as? CGFloat,
+                  width > 0 && height > 0 else {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    func activeFocusedAppPID() -> pid_t? {
+        guard let frontmost = NSWorkspace.shared.frontmostApplication,
+              frontmost.activationPolicy == .regular else {
+            return nil
+        }
+        return hasVisibleWindow(for: frontmost) ? frontmost.processIdentifier : nil
     }
 
     func captureFocusedScreenFullscreen() {
@@ -219,14 +371,14 @@ final class SystemControlService {
         return (screens.count > 1 ? 1 : nil, NSScreen.main ?? screens.first)
     }
 
-    // MARK: - Muse Shortcut (Launch if needed + Double-tap Right Option)
+    // MARK: - Muse Shortcut (Launch if needed + Mode action)
 
     private func ensureAccessibilityPermission() -> Bool {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
     }
 
-    private func triggerMuseShortcut() {
+    private func triggerMuseShortcut(mode: MuseMode) {
         guard ensureAccessibilityPermission() else {
             return
         }
@@ -236,9 +388,18 @@ final class SystemControlService {
             $0.bundleIdentifier == museBundleID
         }
 
+        let executeMode: () -> Void = {
+            switch mode {
+            case .voice:
+                self.doubleTapRightOption()
+            case .quickChat:
+                self.pressOptionSpace()
+            }
+        }
+
         if isRunning {
             DispatchQueue.global(qos: .userInitiated).async {
-                self.doubleTapRightOption()
+                executeMode()
             }
             return
         }
@@ -249,7 +410,7 @@ final class SystemControlService {
         NSWorkspace.shared.openApplication(at: museURL, configuration: config) { _, error in
             guard error == nil else { return }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.2) {
-                self.doubleTapRightOption()
+                executeMode()
             }
         }
     }
@@ -274,6 +435,21 @@ final class SystemControlService {
             if tapIndex == 0 {
                 usleep(80_000)
             }
+        }
+    }
+
+    private func pressOptionSpace() {
+        let spaceKeyCode: CGKeyCode = 0x31
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+
+        if let downEvent = CGEvent(keyboardEventSource: source, virtualKey: spaceKeyCode, keyDown: true) {
+            downEvent.flags = .maskAlternate
+            downEvent.post(tap: .cghidEventTap)
+        }
+        usleep(30_000)
+        if let upEvent = CGEvent(keyboardEventSource: source, virtualKey: spaceKeyCode, keyDown: false) {
+            upEvent.flags = .maskAlternate
+            upEvent.post(tap: .cghidEventTap)
         }
     }
 

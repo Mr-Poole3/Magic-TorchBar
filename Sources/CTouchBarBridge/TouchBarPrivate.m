@@ -26,7 +26,22 @@ static void *EnsureDisplayServicesLoaded(void) {
 }
 
 void MTB_PresentSystemModalTouchBar(NSTouchBar *touchBar, NSString * _Nullable identifier) {
+    MTB_PresentSystemModalTouchBarWithPlacement(touchBar, 0, identifier);
+}
+
+void MTB_PresentSystemModalTouchBarWithPlacement(NSTouchBar *touchBar, NSInteger placement, NSString * _Nullable identifier) {
     EnsureDFRFoundationLoaded();
+    SEL placementSel = NSSelectorFromString(@"presentSystemModalTouchBar:placement:systemTrayItemIdentifier:");
+    if ([NSTouchBar respondsToSelector:placementSel]) {
+        ((void (*)(id, SEL, NSTouchBar *, long long, NSString *))objc_msgSend)(
+            [NSTouchBar class],
+            placementSel,
+            touchBar,
+            (long long)placement,
+            identifier
+        );
+        return;
+    }
     SEL sel = NSSelectorFromString(@"presentSystemModalTouchBar:systemTrayItemIdentifier:");
     if ([NSTouchBar respondsToSelector:sel]) {
         ((void (*)(id, SEL, NSTouchBar *, NSString *))objc_msgSend)([NSTouchBar class], sel, touchBar, identifier);
