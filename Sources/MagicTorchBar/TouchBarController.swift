@@ -26,7 +26,9 @@ private extension NSTouchBarItem.Identifier {
     static let musicTrackInfo = NSTouchBarItem.Identifier("com.magictorchbar.musicTrackInfo")
     static let musicLyricsView = NSTouchBarItem.Identifier("com.magictorchbar.musicLyricsView")
     static let musicPrev = NSTouchBarItem.Identifier("com.magictorchbar.musicPrev")
+    static let musicVolumeDown = NSTouchBarItem.Identifier("com.magictorchbar.musicVolumeDown")
     static let musicPlayPause = NSTouchBarItem.Identifier("com.magictorchbar.musicPlayPause")
+    static let musicVolumeUp = NSTouchBarItem.Identifier("com.magictorchbar.musicVolumeUp")
     static let musicNext = NSTouchBarItem.Identifier("com.magictorchbar.musicNext")
     static let musicExit = NSTouchBarItem.Identifier("com.magictorchbar.musicExit")
     static let podcastsTrackInfo = NSTouchBarItem.Identifier("com.magictorchbar.podcastsTrackInfo")
@@ -81,6 +83,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private weak var podcastsTitleLabel: NSTextField?
     private weak var podcastsShowLabel: NSTextField?
     private weak var podcastsPlayPauseButton: NSButton?
+    private let musicControlSymbolConfig = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
 
     private(set) var isPresented = false
     var currentAction: CustomButtonAction = .muse {
@@ -346,7 +349,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 .musicTrackInfo,
                 .musicLyricsView,
                 .musicPrev,
+                .musicVolumeDown,
                 .musicPlayPause,
+                .musicVolumeUp,
                 .musicNext,
                 .musicExit
             ]
@@ -619,7 +624,20 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 symbolName: "backward.fill",
                 description: "上一曲",
                 action: #selector(handleMusicPrevTapped),
-                width: 34
+                width: 38,
+                symbolConfiguration: musicControlSymbolConfig,
+                imageScaling: .scaleNone
+            )
+
+        case .musicVolumeDown:
+            return makeIconButton(
+                identifier: identifier,
+                symbolName: "speaker.wave.1.fill",
+                description: "降低音量",
+                action: #selector(handleVolumeDownTapped),
+                width: 38,
+                symbolConfiguration: musicControlSymbolConfig,
+                imageScaling: .scaleNone
             )
 
         case .musicPlayPause:
@@ -627,7 +645,21 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 identifier: identifier,
                 isPlaying: musicService.isPlaying,
                 action: #selector(handleMusicPlayPauseTapped),
-                buttonOut: &musicPlayPauseButton
+                buttonOut: &musicPlayPauseButton,
+                width: 38,
+                symbolConfiguration: musicControlSymbolConfig,
+                imageScaling: .scaleNone
+            )
+
+        case .musicVolumeUp:
+            return makeIconButton(
+                identifier: identifier,
+                symbolName: "speaker.wave.3.fill",
+                description: "提高音量",
+                action: #selector(handleVolumeUpTapped),
+                width: 38,
+                symbolConfiguration: musicControlSymbolConfig,
+                imageScaling: .scaleNone
             )
 
         case .musicNext:
@@ -636,7 +668,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 symbolName: "forward.fill",
                 description: "下一曲",
                 action: #selector(handleMusicNextTapped),
-                width: 34
+                width: 38,
+                symbolConfiguration: musicControlSymbolConfig,
+                imageScaling: .scaleNone
             )
 
         case .musicExit:
@@ -881,12 +915,21 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         symbolName: String,
         description: String,
         action: Selector,
-        width: CGFloat? = nil
+        width: CGFloat? = nil,
+        symbolConfiguration: NSImage.SymbolConfiguration? = nil,
+        imageScaling: NSImageScaling? = nil
     ) -> NSCustomTouchBarItem {
         let item = NSCustomTouchBarItem(identifier: identifier)
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description) ?? NSImage()
+        let baseImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: description) ?? NSImage()
+        let image = symbolConfiguration.flatMap { baseImage.withSymbolConfiguration($0) } ?? baseImage
         let button = NSButton(image: image, target: self, action: action)
         button.imagePosition = .imageOnly
+        if let symbolConfiguration {
+            button.symbolConfiguration = symbolConfiguration
+        }
+        if let imageScaling {
+            button.imageScaling = imageScaling
+        }
         if let width {
             button.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
@@ -1078,19 +1121,30 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         identifier: NSTouchBarItem.Identifier,
         isPlaying: Bool,
         action: Selector,
-        buttonOut: inout NSButton?
+        buttonOut: inout NSButton?,
+        width: CGFloat = 36,
+        symbolConfiguration: NSImage.SymbolConfiguration? = nil,
+        imageScaling: NSImageScaling? = nil
     ) -> NSTouchBarItem {
         let item = NSCustomTouchBarItem(identifier: identifier)
         let symbol = isPlaying ? "pause.fill" : "play.fill"
+        let baseImage = NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停") ?? NSImage()
+        let image = symbolConfiguration.flatMap { baseImage.withSymbolConfiguration($0) } ?? baseImage
         let button = NSButton(
-            image: NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停") ?? NSImage(),
+            image: image,
             target: self,
             action: action
         )
         button.imagePosition = .imageOnly
+        if let symbolConfiguration {
+            button.symbolConfiguration = symbolConfiguration
+        }
+        if let imageScaling {
+            button.imageScaling = imageScaling
+        }
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 36),
+            button.widthAnchor.constraint(equalToConstant: width),
             button.heightAnchor.constraint(equalToConstant: 30)
         ])
         buttonOut = button
@@ -1218,7 +1272,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         }
 
         let symbol = musicService.isPlaying ? "pause.fill" : "play.fill"
-        musicPlayPauseButton?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停")
+        let playPauseImage = NSImage(systemSymbolName: symbol, accessibilityDescription: "播放/暂停")
+        musicPlayPauseButton?.image = playPauseImage?.withSymbolConfiguration(musicControlSymbolConfig) ?? playPauseImage
         refreshLyricsFrame()
     }
 
