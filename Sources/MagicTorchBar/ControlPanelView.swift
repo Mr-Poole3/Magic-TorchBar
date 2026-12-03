@@ -107,6 +107,46 @@ struct ControlPanelView: View {
                     isOn: $config.isScreenshotEnabled,
                     disabled: !config.isTouchBarEnabled
                 )
+
+                Divider()
+
+                ButtonRow(
+                    icon: Image(systemName: "music.note")
+                        .font(.system(size: 16))
+                        .foregroundColor(.pink),
+                    title: "Apple Music 歌词联动",
+                    subtitle: "Apple Music 播放时显示封面、逐字高亮歌词与播控",
+                    isOn: $config.isMusicLyricsEnabled,
+                    disabled: !config.isTouchBarEnabled
+                )
+
+                if config.isMusicLyricsEnabled {
+                    HStack(spacing: 8) {
+                        Text("歌词偏移: \(String(format: "%+.1fs", config.lyricsTimeOffset))")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+
+                        Spacer()
+
+                        Button("-0.2s") {
+                            config.lyricsTimeOffset = max(-3.0, ((config.lyricsTimeOffset - 0.2) * 10).rounded() / 10)
+                        }
+                        .controlSize(.small)
+
+                        Button("归零") {
+                            config.lyricsTimeOffset = 0.0
+                        }
+                        .controlSize(.small)
+
+                        Button("+0.2s") {
+                            config.lyricsTimeOffset = min(3.0, ((config.lyricsTimeOffset + 0.2) * 10).rounded() / 10)
+                        }
+                        .controlSize(.small)
+                    }
+                    .disabled(!config.isTouchBarEnabled)
+                    .padding(.leading, 36)
+                }
             }
             .padding(12)
             .background(Color(NSColor.controlBackgroundColor))

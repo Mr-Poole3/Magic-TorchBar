@@ -28,10 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             config.$isTouchBarEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isFullTakeoverEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isAppSwitcherEnabled.map { _ in () }.eraseToAnyPublisher(),
+            config.$isMusicLyricsEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isMuseEnabled.map { _ in () }.eraseToAnyPublisher(),
             config.$isScreenshotEnabled.map { _ in () }.eraseToAnyPublisher()
         )
-        .dropFirst(5)
+        .dropFirst(6)
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in
             guard let self else { return }

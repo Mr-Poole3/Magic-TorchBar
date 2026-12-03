@@ -22,6 +22,8 @@ final class TouchBarConfig: ObservableObject {
         static let touchBarEnabled = "mtb.touchBarEnabled"
         static let fullTakeoverEnabled = "mtb.fullTakeoverEnabled"
         static let appSwitcherEnabled = "mtb.appSwitcherEnabled"
+        static let musicLyricsEnabled = "mtb.musicLyricsEnabled"
+        static let lyricsTimeOffset = "mtb.lyricsTimeOffset"
         static let museEnabled = "mtb.museEnabled"
         static let museMode = "mtb.museMode"
         static let screenshotEnabled = "mtb.screenshotEnabled"
@@ -37,6 +39,14 @@ final class TouchBarConfig: ObservableObject {
 
     @Published var isAppSwitcherEnabled: Bool {
         didSet { UserDefaults.standard.set(isAppSwitcherEnabled, forKey: Keys.appSwitcherEnabled) }
+    }
+
+    @Published var isMusicLyricsEnabled: Bool {
+        didSet { UserDefaults.standard.set(isMusicLyricsEnabled, forKey: Keys.musicLyricsEnabled) }
+    }
+
+    @Published var lyricsTimeOffset: Double {
+        didSet { UserDefaults.standard.set(lyricsTimeOffset, forKey: Keys.lyricsTimeOffset) }
     }
 
     @Published var isMuseEnabled: Bool {
@@ -68,6 +78,8 @@ final class TouchBarConfig: ObservableObject {
             Keys.touchBarEnabled: true,
             Keys.fullTakeoverEnabled: false,
             Keys.appSwitcherEnabled: true,
+            Keys.musicLyricsEnabled: true,
+            Keys.lyricsTimeOffset: 0.0,
             Keys.museEnabled: true,
             Keys.museMode: MuseMode.quickChat.rawValue,
             Keys.screenshotEnabled: true
@@ -75,6 +87,8 @@ final class TouchBarConfig: ObservableObject {
         self.isTouchBarEnabled = defaults.bool(forKey: Keys.touchBarEnabled)
         self.isFullTakeoverEnabled = defaults.bool(forKey: Keys.fullTakeoverEnabled)
         self.isAppSwitcherEnabled = defaults.bool(forKey: Keys.appSwitcherEnabled)
+        self.isMusicLyricsEnabled = defaults.bool(forKey: Keys.musicLyricsEnabled)
+        self.lyricsTimeOffset = defaults.double(forKey: Keys.lyricsTimeOffset)
         self.isMuseEnabled = defaults.bool(forKey: Keys.museEnabled)
         self.museMode = MuseMode(rawValue: defaults.string(forKey: Keys.museMode) ?? "") ?? .quickChat
         self.isScreenshotEnabled = defaults.bool(forKey: Keys.screenshotEnabled)

@@ -24,5 +24,7 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Magic-TorchBar 需要访问 Apple Music 以获取当前播放歌曲信息并控制播放。</string>
 </dict>
 </plist>
