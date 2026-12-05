@@ -69,23 +69,28 @@ final class LyricsKaraokeView: NSView {
         currentLineKey = lineKey
         currentProgress = min(max(progress, 0), 1)
 
-        if lineChanged {
-            let attrs: [NSAttributedString.Key: Any] = [.font: lyricFont]
-            measuredTextWidth = max(ceil((text as NSString).size(withAttributes: attrs).width) + 2, 1)
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            baseTextLayer.string = text
-            highlightTextLayer.string = text
-            CATransaction.commit()
-
-            let transition = CATransition()
-            transition.type = .fade
-            transition.duration = 0.18
-            containerLayer.add(transition, forKey: "lineFade")
+        guard lineChanged else {
+            updateLayoutAndProgress(animated: false)
+            return
         }
 
+        // 文字、布局放进同一个事务一次提交：分开提交会先渲染出「新文字 + 上一句的位置/高亮」的错位帧。
+        // 换句不做交叉淡化（CATransition 会让上下句叠在一起），只让新句自己淡入。
+        let attrs: [NSAttributedString.Key: Any] = [.font: lyricFont]
+        measuredTextWidth = max(ceil((text as NSString).size(withAttributes: attrs).width) + 2, 1)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        baseTextLayer.string = text
+        highlightTextLayer.string = text
         updateLayoutAndProgress(animated: false)
+        CATransaction.commit()
+
+        let fadeIn = CABasicAnimation(keyPath: "opacity")
+        fadeIn.fromValue = 0.0
+        fadeIn.toValue = 1.0
+        fadeIn.duration = 0.12
+        containerLayer.add(fadeIn, forKey: "lineFadeIn")
     }
 
     private func updateLayoutAndProgress(animated: Bool) {
