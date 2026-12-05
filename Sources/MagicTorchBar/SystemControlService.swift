@@ -232,6 +232,10 @@ final class SystemControlService {
         }
     }
 
+    func canQuitApplication(_ app: NSRunningApplication) -> Bool {
+        app.bundleIdentifier != "com.apple.finder"
+    }
+
     func minimizeOrHideApplication(_ app: NSRunningApplication) {
         if AXIsProcessTrusted() {
             let axApp = AXUIElementCreateApplication(app.processIdentifier)

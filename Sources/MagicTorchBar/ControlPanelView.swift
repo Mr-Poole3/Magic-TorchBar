@@ -69,7 +69,7 @@ struct ControlPanelView: View {
                         .font(.system(size: 16))
                         .foregroundColor(.accentColor),
                     title: "应用快速切换栏",
-                    subtitle: "左侧显示已打开应用的纯图标列表，支持滑动切换",
+                    subtitle: "左侧显示已打开应用图标，支持滑动切换，长按抖动并点击「×」退出应用",
                     isOn: $config.isAppSwitcherEnabled
                 )
 

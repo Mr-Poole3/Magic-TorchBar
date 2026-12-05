@@ -46,7 +46,7 @@ private enum TouchBarMode {
     case podcastsPlayer
 }
 
-final class TouchBarController: NSObject, NSTouchBarDelegate {
+final class TouchBarController: NSObject, NSTouchBarDelegate, NSGestureRecognizerDelegate {
     private let service = SystemControlService.shared
     private let musicService = AppleMusicService.shared
     private let podcastsService = ApplePodcastsService.shared
@@ -57,7 +57,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var lastRenderedPIDs: [pid_t] = []
     private var lastFocusedPID: pid_t?
-    private var appButtonsByPID: [pid_t: NSButton] = [:]
+    private var appItemViewsByPID: [pid_t: AppSwitcherItemView] = [:]
+    private var isAppSwitcherEditMode = false
+    private var editModeIdleWorkItem: DispatchWorkItem?
     private var syncTimer: Timer?
     private var lyricsTimer: Timer?
     private var mode: TouchBarMode = .main
@@ -97,6 +99,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     deinit {
         overlayAutoCloseWorkItem?.cancel()
+        editModeIdleWorkItem?.cancel()
         syncTimer?.invalidate()
         lyricsTimer?.invalidate()
         let nc = NSWorkspace.shared.notificationCenter
@@ -185,6 +188,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     func dismiss() {
         overlayAutoCloseWorkItem?.cancel()
         overlayAutoCloseWorkItem = nil
+        exitAppSwitcherEditMode()
         mode = .main
         stopSyncTimer()
         stopLyricsTimer()
@@ -192,7 +196,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         podcastsService.stopMonitoring()
         lastRenderedPIDs.removeAll()
         lastFocusedPID = nil
-        appButtonsByPID.removeAll()
+        appItemViewsByPID.removeAll()
         guard isPresented, let bar = touchBar else { return }
         MTB_DismissSystemModalTouchBar(bar)
         isPresented = false
@@ -363,6 +367,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private func switchMode(_ newMode: TouchBarMode, autoCloseAfter seconds: TimeInterval? = nil) {
         overlayAutoCloseWorkItem?.cancel()
         overlayAutoCloseWorkItem = nil
+
+        if newMode != .main {
+            exitAppSwitcherEditMode()
+        }
 
         mode = newMode
         touchBar?.defaultItemIdentifiers = identifiers(for: TouchBarConfig.shared, mode: newMode)
@@ -700,6 +708,9 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private func makeAppSwitcherItem(identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem {
         let item = NSCustomTouchBarItem(identifier: identifier)
 
+        appItemViewsByPID.removeAll()
+        lastRenderedPIDs.removeAll()
+
         let scrollView = NSScrollView()
         scrollView.drawsBackground = false
         scrollView.hasHorizontalScroller = false
@@ -721,16 +732,38 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             stack.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentView.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
-            stack.heightAnchor.constraint(equalToConstant: 30),
-            scrollView.heightAnchor.constraint(equalToConstant: 30)
+            stack.heightAnchor.constraint(equalToConstant: AppSwitcherItemView.itemHeight),
+            scrollView.heightAnchor.constraint(equalToConstant: AppSwitcherItemView.itemHeight)
         ])
 
         appSwitcherScrollView = scrollView
         appSwitcherStack = stack
+
+        let emptySpaceTap = NSClickGestureRecognizer(
+            target: self,
+            action: #selector(handleAppSwitcherEmptySpaceTapped)
+        )
+        emptySpaceTap.numberOfClicksRequired = 1
+        emptySpaceTap.allowedTouchTypes = [.direct]
+        emptySpaceTap.delegate = self
+        scrollView.addGestureRecognizer(emptySpaceTap)
+
         refreshAppSwitcher()
 
         item.view = scrollView
         return item
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: NSGestureRecognizer) -> Bool {
+        guard gestureRecognizer.view === appSwitcherScrollView else { return true }
+        guard isAppSwitcherEditMode else { return false }
+        if let stack = appSwitcherStack {
+            let pointInStack = gestureRecognizer.location(in: stack)
+            if stack.arrangedSubviews.contains(where: { $0.frame.contains(pointInStack) }) {
+                return false
+            }
+        }
+        return true
     }
 
     func refreshAppSwitcherIfNeeded() {
@@ -753,48 +786,60 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             return service.activeFocusedAppPID()
         }()
 
+        if isAppSwitcherEditMode && !apps.contains(where: { service.canQuitApplication($0) }) {
+            exitAppSwitcherEditMode()
+        }
+
         if pids == lastRenderedPIDs {
-            guard focusedPID != lastFocusedPID else { return }
-            lastFocusedPID = focusedPID
-            for pid in pids {
-                if let button = appButtonsByPID[pid] {
-                    applyButtonAppearance(button, isFocused: pid == focusedPID)
+            if focusedPID != lastFocusedPID {
+                lastFocusedPID = focusedPID
+                for pid in pids {
+                    appItemViewsByPID[pid]?.setFocused(pid == focusedPID)
                 }
+            }
+            if isAppSwitcherEditMode {
+                appItemViewsByPID.values.forEach { $0.syncJiggleAnimationIfNeeded() }
             }
             return
         }
 
+        let pidSet = Set(pids)
         let previousOrigin = appSwitcherScrollView?.contentView.bounds.origin ?? .zero
 
-        stack.arrangedSubviews.forEach { view in
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
+        for removedPID in appItemViewsByPID.keys where !pidSet.contains(removedPID) {
+            if let removedView = appItemViewsByPID.removeValue(forKey: removedPID) {
+                stack.removeArrangedSubview(removedView)
+                removedView.removeFromSuperview()
+            }
         }
-        appButtonsByPID.removeAll()
 
-        for app in apps {
+        for (index, app) in apps.enumerated() {
             let pid = app.processIdentifier
-            let icon = resizedIcon(app.icon, size: NSSize(width: 28, height: 28))
-            let button = NSButton(image: icon, target: self, action: #selector(handleAppButtonTapped(_:)))
-            button.imagePosition = .imageOnly
-            button.isBordered = false
-            button.imageScaling = .scaleProportionallyUpOrDown
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 7
-            button.layer?.masksToBounds = true
-            button.tag = Int(pid)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let canQuit = service.canQuitApplication(app)
+            let isFocused = (pid == focusedPID)
 
-            applyButtonAppearance(button, isFocused: pid == focusedPID)
+            let itemView: AppSwitcherItemView
+            if let existing = appItemViewsByPID[pid] {
+                itemView = existing
+                itemView.update(icon: app.icon, canQuit: canQuit, isFocused: isFocused)
+            } else {
+                itemView = makeAppSwitcherItemView(
+                    pid: pid,
+                    icon: app.icon,
+                    canQuit: canQuit,
+                    isFocused: isFocused
+                )
+                itemView.setEditMode(isAppSwitcherEditMode, animated: false)
+                appItemViewsByPID[pid] = itemView
+            }
 
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 32),
-                button.heightAnchor.constraint(equalToConstant: 30)
-            ])
-            stack.addArrangedSubview(button)
-            appButtonsByPID[pid] = button
+            if index >= stack.arrangedSubviews.count || stack.arrangedSubviews[index] !== itemView {
+                stack.insertArrangedSubview(itemView, at: index)
+            }
+        }
+
+        if isAppSwitcherEditMode {
+            appItemViewsByPID.values.forEach { $0.syncJiggleAnimationIfNeeded() }
         }
 
         lastRenderedPIDs = pids
@@ -809,42 +854,73 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         }
     }
 
-    private func applyButtonAppearance(_ button: NSButton, isFocused: Bool) {
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 7
-        if isFocused {
-            button.alphaValue = 1.0
-            button.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor
-            button.layer?.borderWidth = 1.5
-            button.layer?.borderColor = NSColor.controlAccentColor.cgColor
-        } else {
-            button.alphaValue = 0.50
-            button.layer?.backgroundColor = NSColor.clear.cgColor
-            button.layer?.borderWidth = 0.0
-            button.layer?.borderColor = nil
+    private func makeAppSwitcherItemView(
+        pid: pid_t,
+        icon: NSImage?,
+        canQuit: Bool,
+        isFocused: Bool
+    ) -> AppSwitcherItemView {
+        let itemView = AppSwitcherItemView(
+            pid: pid,
+            icon: icon,
+            canQuit: canQuit,
+            isFocused: isFocused
+        )
+        itemView.onTap = { [weak self] tappedPID in
+            self?.handleAppTapped(pid: tappedPID)
         }
+        itemView.onLongPress = { [weak self] _ in
+            self?.enterAppSwitcherEditMode()
+        }
+        itemView.onCloseTapped = { [weak self] closePID in
+            self?.handleAppCloseTapped(pid: closePID)
+        }
+        return itemView
     }
 
-    private func resizedIcon(_ source: NSImage?, size: NSSize) -> NSImage {
-        guard let source else {
-            return NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil) ?? NSImage()
+    private func enterAppSwitcherEditMode() {
+        guard mode == .main else { return }
+        guard appItemViewsByPID.values.contains(where: { $0.canQuit }) else { return }
+
+        if !isAppSwitcherEditMode {
+            isAppSwitcherEditMode = true
+            appItemViewsByPID.values.forEach { $0.setEditMode(true, animated: true) }
         }
-        let target = NSImage(size: size)
-        target.lockFocus()
-        source.draw(
-            in: NSRect(origin: .zero, size: size),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1.0
-        )
-        target.unlockFocus()
-        return target
+        resetEditModeIdleTimer()
+    }
+
+    private func exitAppSwitcherEditMode() {
+        cancelEditModeIdleTimer()
+        guard isAppSwitcherEditMode else { return }
+        isAppSwitcherEditMode = false
+        appItemViewsByPID.values.forEach { $0.setEditMode(false, animated: true) }
+    }
+
+    private func resetEditModeIdleTimer() {
+        cancelEditModeIdleTimer()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.exitAppSwitcherEditMode()
+        }
+        editModeIdleWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: workItem)
+    }
+
+    private func cancelEditModeIdleTimer() {
+        editModeIdleWorkItem?.cancel()
+        editModeIdleWorkItem = nil
     }
 
     // MARK: - Actions
 
-    @objc private func handleAppButtonTapped(_ sender: NSButton) {
-        let pid = pid_t(sender.tag)
+    @objc private func handleAppSwitcherEmptySpaceTapped() {
+        exitAppSwitcherEditMode()
+    }
+
+    private func handleAppTapped(pid: pid_t) {
+        if isAppSwitcherEditMode {
+            exitAppSwitcherEditMode()
+            return
+        }
         guard let app = NSRunningApplication(processIdentifier: pid) else {
             refreshAppSwitcher()
             return
@@ -862,11 +938,23 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         }
     }
 
+    private func handleAppCloseTapped(pid: pid_t) {
+        resetEditModeIdleTimer()
+        guard let app = NSRunningApplication(processIdentifier: pid),
+              service.canQuitApplication(app) else {
+            refreshAppSwitcher()
+            return
+        }
+        _ = app.terminate()
+    }
+
     @objc private func handleMuseTapped() {
+        exitAppSwitcherEditMode()
         service.triggerMuse()
     }
 
     @objc private func handleScreenshotTapped() {
+        exitAppSwitcherEditMode()
         service.captureFocusedScreenFullscreen()
     }
 
@@ -990,11 +1078,13 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     }
 
     @objc private func handleMuteTapped() {
+        exitAppSwitcherEditMode()
         _ = service.toggleMute()
         syncSystemStates()
     }
 
     @objc private func handleSiriTapped() {
+        exitAppSwitcherEditMode()
         service.launchSiri()
     }
 
