@@ -99,10 +99,8 @@ final class ApplePodcastsService {
     }
 
     func activatePodcastsApp() {
-        if let app = runningPodcastsApplication() {
-            if app.isHidden { app.unhide() }
-            app.activate(options: [.activateIgnoringOtherApps])
-        }
+        guard let app = runningPodcastsApplication() else { return }
+        SystemControlService.shared.activateApplication(app)
     }
 
     private enum TransportKind {
@@ -126,8 +124,7 @@ final class ApplePodcastsService {
                 case .skipBackward: target = snapshot.rewindButton
                 case .skipForward: target = snapshot.forwardButton
                 }
-                if let target,
-                   AXUIElementPerformAction(target, kAXPressAction as CFString) == .success {
+                if let target, AXSupport.press(target) {
                     handled = true
                 }
             }
@@ -138,11 +135,17 @@ final class ApplePodcastsService {
                 case .playPause:
                     titles = ["暂停", "播放", "暂停播放", "Pause", "Play"]
                 case .skipBackward:
+                    // 中文界面实测是「倒回15秒」，靠 hasPrefix 命中「倒回」。
+                    // 注意「跳过30秒」是前进不是后退，别放这一组。
                     titles = ["倒回", "快退", "上一集", "Rewind", "Back", "Skip Backward", "Previous"]
                 case .skipForward:
-                    titles = ["快进", "下一集", "Forward", "Skip Forward", "Next"]
+                    // 中文界面实测是「跳过30秒」—— 原来只列「快进」，前进键一直静默无响应。
+                    titles = ["跳过", "快进", "下一集", "Forward", "Skip Forward", "Skip", "Next"]
                 }
-                _ = self?.pressMenuControlItem(appElement: appEl, matchingAny: titles)
+                let pressed = self?.pressMenuControlItem(appElement: appEl, matchingAny: titles) ?? false
+                if !pressed {
+                    TorchBarLog.podcastsUnrecognised(windowTitle: "transport \(kind)")
+                }
             }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -296,13 +299,13 @@ final class ApplePodcastsService {
 
     private func detectMenuPlayingState(appElement: AXUIElement) -> Bool? {
         guard let controlsMenu = findControlsMenu(appElement: appElement),
-              let items = axChildren(of: controlsMenu) else {
+              let items = AXSupport.children(of: controlsMenu) else {
             return nil
         }
 
         for item in items {
-            let title = axString(item, attribute: kAXTitleAttribute) ?? ""
-            let enabled = axBool(item, attribute: kAXEnabledAttribute) ?? true
+            let title = AXSupport.string(item, attribute: kAXTitleAttribute) ?? ""
+            let enabled = AXSupport.bool(item, attribute: kAXEnabledAttribute) ?? true
             guard enabled else { continue }
             if title == "暂停" || title == "暂停播放" || title == "Pause" || title == "Pause Playback" {
                 return true
@@ -316,17 +319,17 @@ final class ApplePodcastsService {
 
     private func pressMenuControlItem(appElement: AXUIElement, matchingAny titles: [String]) -> Bool {
         guard let controlsMenu = findControlsMenu(appElement: appElement),
-              let items = axChildren(of: controlsMenu) else {
+              let items = AXSupport.children(of: controlsMenu) else {
             return false
         }
 
         for candidate in titles {
             for item in items {
-                let title = axString(item, attribute: kAXTitleAttribute) ?? ""
-                let enabled = axBool(item, attribute: kAXEnabledAttribute) ?? true
+                let title = AXSupport.string(item, attribute: kAXTitleAttribute) ?? ""
+                let enabled = AXSupport.bool(item, attribute: kAXEnabledAttribute) ?? true
                 guard enabled else { continue }
                 if title == candidate || title.hasPrefix(candidate) {
-                    if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
+                    if AXSupport.press(item) {
                         return true
                     }
                 }
@@ -339,14 +342,14 @@ final class ApplePodcastsService {
         var menuBarRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
               let menuBar = menuBarRef,
-              let topItems = axChildren(of: menuBar as! AXUIElement) else {
+              let topItems = AXSupport.children(of: menuBar as! AXUIElement) else {
             return nil
         }
 
         for topItem in topItems {
-            let title = axString(topItem, attribute: kAXTitleAttribute) ?? ""
+            let title = AXSupport.string(topItem, attribute: kAXTitleAttribute) ?? ""
             if title == "控制" || title == "Controls" {
-                return axChildren(of: topItem)?.first
+                return AXSupport.children(of: topItem)?.first
             }
         }
         return nil
@@ -354,14 +357,20 @@ final class ApplePodcastsService {
 
     private func inspectWindows(appElement: AXUIElement) -> WindowSnapshot {
         var snapshot = WindowSnapshot()
+
+        // 迷你播放器不在 AXWindows 里 —— 播客窗口全关、只剩菜单栏小窗在播时，
+        // AXWindows 实测是空数组。所以拿不到窗口就退到整个应用的子树。
+        var roots: [AXUIElement] = []
         var windowsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-              let windows = windowsRef as? [AXUIElement],
-              !windows.isEmpty else {
-            return snapshot
+        if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+           let windows = windowsRef as? [AXUIElement],
+           !windows.isEmpty {
+            roots = windows
+        } else {
+            roots = [appElement]
         }
 
-        for window in windows {
+        for window in roots {
             var visited = 0
             var episodeTitle = ""
             var subtitleOrDate = ""
@@ -369,28 +378,42 @@ final class ApplePodcastsService {
             var pageShowTitle = ""
             var pageCreator = ""
             var episodeRowMatched = false
+            var recognised = 0
+            var seenIdentifiers: [String] = []
+            // 标识符全都对不上时的备用候选。
+            var untaggedTitles: [String] = []
+            var metadataRegionMatched = false
 
-            traverseAX(
+            AXSupport.traverse(
                 element: window,
                 depth: 0,
                 maxDepth: 14,
                 visited: &visited,
                 maxNodes: 500
             ) { element in
-                let ident = axString(element, attribute: kAXIdentifierAttribute) ?? ""
-                guard !ident.isEmpty else { return }
-
-                if ident.hasPrefix("podcasts.miniPlayer.contentView") {
-                    if ident.contains("isPlaying=true") {
-                        snapshot.contentViewPlaying = true
-                    } else if ident.contains("isPlaying=false") {
-                        snapshot.contentViewPlaying = false
+                let ident = AXSupport.string(element, attribute: kAXIdentifierAttribute) ?? ""
+                guard !ident.isEmpty else {
+                    // 没标识符的节点：留作文本兜底的候选。
+                    let text = AXSupport.bestText(element)
+                    if !text.isEmpty {
+                        untaggedTitles.append(text)
                     }
-                } else if ident == "podcasts.miniPlayer.leadingTransportControl" {
+                    return
+                }
+                guard let role = PodcastsAXIdentifier.classify(ident) else { return }
+                recognised += 1
+                seenIdentifiers.append(ident)
+
+                switch role {
+                case .miniPlayerContent(let playing):
+                    if let playing {
+                        snapshot.contentViewPlaying = playing
+                    }
+                case .transportLeading:
                     snapshot.rewindButton = element
-                } else if ident == "podcasts.miniPlayer.playbackTransportControl" {
+                case .transportPlayPause:
                     snapshot.playPauseButton = element
-                    let text = axBestText(element)
+                    let text = AXSupport.bestText(element)
                     if !text.isEmpty {
                         let lower = text.lowercased()
                         snapshot.buttonPlaying = text.contains("暂停")
@@ -398,9 +421,10 @@ final class ApplePodcastsService {
                             || lower.contains("pause")
                             || lower.contains("playing")
                     }
-                } else if ident == "podcasts.miniPlayer.trailingTransportControl" {
+                case .transportTrailing:
                     snapshot.forwardButton = element
-                } else if ident.hasPrefix("podcasts.miniPlayer.metadataRegion") {
+                case .metadataRegion:
+                    metadataRegionMatched = true
                     let parsed = extractMiniPlayerMetadata(from: element)
                     if !parsed.title.isEmpty {
                         episodeTitle = parsed.title
@@ -408,29 +432,49 @@ final class ApplePodcastsService {
                     if !parsed.subtitle.isEmpty {
                         subtitleOrDate = parsed.subtitle
                     }
-                } else if ident.hasPrefix("podcasts.shelfItem.showHeaderRegular") {
+                case .showHeader(let collectionID):
                     if pageCollectionID == nil {
-                        pageCollectionID = extractCollectionID(from: ident)
+                        pageCollectionID = collectionID
                     }
-                } else if ident == "podcasts.productPage.showTitle" {
+                case .showTitle:
                     if pageShowTitle.isEmpty {
-                        pageShowTitle = axBestText(element)
+                        pageShowTitle = AXSupport.bestText(element)
                     }
-                } else if ident == "podcasts.productPage.showProvider" {
+                case .showProvider:
                     if pageCreator.isEmpty {
-                        pageCreator = axBestText(element)
+                        pageCreator = AXSupport.bestText(element)
                     }
-                } else if !episodeTitle.isEmpty,
-                          !episodeRowMatched,
-                          ident.hasPrefix("podcasts.shelfItem.episodeSingleShowList") {
-                    if containsText(episodeTitle, in: element) {
+                case .episodeRow:
+                    if !episodeTitle.isEmpty,
+                       !episodeRowMatched,
+                       containsText(episodeTitle, in: element) {
                         episodeRowMatched = true
                     }
+                case .artwork, .subtitle:
+                    break
                 }
             }
 
+            // 兜底：标识符全都对不上时，才用「最像单集标题的那条文本」。
+            // recognised > 0 说明界面结构还在，只是元数据区没吐标题，此时用同级文本补救是安全的；
+            // recognised == 0 说明 Apple 改了整套命名，此时界面里任意文字都可能是集名（列表页有几十条），
+            // 猜出来的东西比不显示更糟 —— 只记日志，不动手。
+            if episodeTitle.isEmpty, recognised > 0, !metadataRegionMatched {
+                let fallback = bestUntaggedTitle(untaggedTitles, excluding: episodeTitle)
+                if PodcastsTextFilter.isPlausibleEpisodeTitle(fallback) {
+                    episodeTitle = fallback
+                }
+            }
+
+            if recognised == 0 {
+                let winTitle = AXSupport.string(window, attribute: kAXTitleAttribute) ?? ""
+                TorchBarLog.podcastsMiss(windowTitle: winTitle, nodesVisited: visited, recognised: recognised)
+            } else {
+                TorchBarLog.podcastIdentifiers(seenIdentifiers)
+            }
+
             if !episodeTitle.isEmpty {
-                let winTitle = axString(window, attribute: kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let winTitle = AXSupport.string(window, attribute: kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let matchedShow: String
                 let matchedCreator: String
                 let matchedCollectionID: Int?
@@ -464,29 +508,41 @@ final class ApplePodcastsService {
         return snapshot
     }
 
+    /// 无标识符节点里挑一条最像标题的：优先最长的那条（标题通常比时间/倍速长），
+    /// 但先让 `PodcastsTextFilter` 把明显不是标题的滤掉。
+    private func bestUntaggedTitle(_ candidates: [String], excluding current: String) -> String {
+        candidates
+            .filter { !$0.isEmpty && $0 != current && PodcastsTextFilter.isPlausibleEpisodeTitle($0) }
+            .max { $0.count < $1.count } ?? ""
+    }
+
     private func extractMiniPlayerMetadata(from region: AXUIElement) -> (title: String, subtitle: String) {
         var title = ""
         var subtitle = ""
         var visited = 0
 
-        traverseAX(element: region, depth: 0, maxDepth: 4, visited: &visited, maxNodes: 24) { child in
-            let ident = axString(child, attribute: kAXIdentifierAttribute) ?? ""
-            let role = axString(child, attribute: kAXRoleAttribute) ?? ""
+        AXSupport.traverse(element: region, depth: 0, maxDepth: 4, visited: &visited, maxNodes: 24) { child in
+            let ident = AXSupport.string(child, attribute: kAXIdentifierAttribute) ?? ""
+            let role = AXSupport.string(child, attribute: kAXRoleAttribute) ?? ""
 
-            if ident == "podcasts.miniPlayer.artwork" {
-                return
-            }
-            if ident == "podcasts.miniPlayer.subtitle" {
-                let text = axBestText(child)
-                if !text.isEmpty {
-                    subtitle = text
+            if let known = PodcastsAXIdentifier.classify(ident) {
+                switch known {
+                case .artwork:
+                    return
+                case .subtitle:
+                    let text = AXSupport.bestText(child)
+                    if !text.isEmpty {
+                        subtitle = text
+                    }
+                    return
+                default:
+                    break
                 }
-                return
             }
 
             if (role == "AXGenericElement" || role == kAXStaticTextRole as String), title.isEmpty {
-                let text = axBestText(child)
-                if !text.isEmpty && text != "迷你播放器插图" && !isDateText(text) {
+                let text = AXSupport.bestText(child)
+                if PodcastsTextFilter.isPlausibleEpisodeTitle(text) && !isDateText(text) {
                     title = text
                 }
             }
@@ -495,53 +551,19 @@ final class ApplePodcastsService {
         return (title, subtitle)
     }
 
-    private func extractCollectionID(from identifier: String) -> Int? {
-        guard let range = identifier.range(of: #"id=(\d+)"#, options: .regularExpression) else {
-            return nil
-        }
-        let match = identifier[range].replacingOccurrences(of: "id=", with: "")
-        return Int(match)
-    }
-
     private func containsText(_ needle: String, in element: AXUIElement) -> Bool {
         let prefix = String(needle.prefix(16))
         guard !prefix.isEmpty else { return false }
         var visited = 0
         var matched = false
-        traverseAX(element: element, depth: 0, maxDepth: 4, visited: &visited, maxNodes: 20) { child in
+        AXSupport.traverse(element: element, depth: 0, maxDepth: 4, visited: &visited, maxNodes: 20) { child in
             guard !matched else { return }
-            let text = axBestText(child)
+            let text = AXSupport.bestText(child)
             if text.contains(prefix) {
                 matched = true
             }
         }
         return matched
-    }
-
-    private func traverseAX(
-        element: AXUIElement,
-        depth: Int,
-        maxDepth: Int,
-        visited: inout Int,
-        maxNodes: Int,
-        visitor: (AXUIElement) -> Void
-    ) {
-        guard depth <= maxDepth, visited < maxNodes else { return }
-        visited += 1
-        visitor(element)
-
-        guard let children = axChildren(of: element) else { return }
-        for child in children {
-            if visited >= maxNodes { break }
-            traverseAX(
-                element: child,
-                depth: depth + 1,
-                maxDepth: maxDepth,
-                visited: &visited,
-                maxNodes: maxNodes,
-                visitor: visitor
-            )
-        }
     }
 
     private func isDateText(_ text: String) -> Bool {
@@ -561,42 +583,5 @@ final class ApplePodcastsService {
             return true
         }
         return false
-    }
-
-    // MARK: - AX Helpers
-
-    private func axBestText(_ element: AXUIElement) -> String {
-        let desc = axString(element, attribute: kAXDescriptionAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !desc.isEmpty { return desc }
-        let title = axString(element, attribute: kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !title.isEmpty { return title }
-        let value = axString(element, attribute: kAXValueAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return value
-    }
-
-    private func axChildren(of element: AXUIElement) -> [AXUIElement]? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else {
-            return nil
-        }
-        return value as? [AXUIElement]
-    }
-
-    private func axString(_ element: AXUIElement, attribute: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let ref = value else {
-            return nil
-        }
-        return ref as? String
-    }
-
-    private func axBool(_ element: AXUIElement, attribute: String) -> Bool? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let ref = value else {
-            return nil
-        }
-        return ref as? Bool
     }
 }

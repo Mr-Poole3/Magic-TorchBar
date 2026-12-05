@@ -168,16 +168,7 @@ final class LyricsFetcher {
         cleanTitle: String,
         completion: @escaping (PodcastMetadata?) -> Void
     ) {
-        guard var components = URLComponents(string: "https://itunes.apple.com/search") else {
-            completion(nil)
-            return
-        }
-        components.queryItems = [
-            URLQueryItem(name: "term", value: cleanTitle),
-            URLQueryItem(name: "entity", value: "podcastEpisode"),
-            URLQueryItem(name: "limit", value: "5")
-        ]
-        guard let url = components.url else {
+        guard let url = itunesSearchURL(term: cleanTitle, entity: "podcastEpisode", limit: 5) else {
             completion(nil)
             return
         }
@@ -255,16 +246,7 @@ final class LyricsFetcher {
         showQuery: String,
         completion: @escaping (PodcastMetadata?) -> Void
     ) {
-        guard var components = URLComponents(string: "https://itunes.apple.com/search") else {
-            completion(nil)
-            return
-        }
-        components.queryItems = [
-            URLQueryItem(name: "term", value: showQuery),
-            URLQueryItem(name: "entity", value: "podcast"),
-            URLQueryItem(name: "limit", value: "3")
-        ]
-        guard let url = components.url else {
+        guard let url = itunesSearchURL(term: showQuery, entity: "podcast", limit: 3) else {
             completion(nil)
             return
         }
@@ -285,6 +267,16 @@ final class LyricsFetcher {
                 completion(PodcastMetadata(showName: showName, creatorName: creatorName, artwork: image))
             }
         }.resume()
+    }
+
+    private func itunesSearchURL(term: String, entity: String, limit: Int) -> URL? {
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "entity", value: entity),
+            URLQueryItem(name: "limit", value: String(limit))
+        ]
+        return components?.url
     }
 
     private func downloadArtwork(urlString: String?, completion: @escaping (NSImage?) -> Void) {
@@ -311,16 +303,7 @@ final class LyricsFetcher {
             return
         }
 
-        guard var components = URLComponents(string: "https://itunes.apple.com/search") else {
-            DispatchQueue.main.async { completion(nil) }
-            return
-        }
-        components.queryItems = [
-            URLQueryItem(name: "term", value: term),
-            URLQueryItem(name: "entity", value: entity),
-            URLQueryItem(name: "limit", value: "3")
-        ]
-        guard let url = components.url else {
+        guard let url = itunesSearchURL(term: term, entity: entity, limit: 3) else {
             DispatchQueue.main.async { completion(nil) }
             return
         }

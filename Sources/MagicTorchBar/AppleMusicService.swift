@@ -130,10 +130,8 @@ final class AppleMusicService {
     }
 
     func activateMusicApp() {
-        if let app = runningMusicApplication() {
-            if app.isHidden { app.unhide() }
-            app.activate(options: [.activateIgnoringOtherApps])
-        }
+        guard let app = runningMusicApplication() else { return }
+        SystemControlService.shared.activateApplication(app)
     }
 
     private func runMusicCommand(_ source: String) {

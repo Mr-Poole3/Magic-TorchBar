@@ -3,7 +3,6 @@
 #import <objc/message.h>
 
 typedef void (*DFRSystemModalShowsCloseBoxFn)(BOOL);
-typedef void (*DFRElementSetControlStripPresenceFn)(NSString *, BOOL);
 typedef int (*DisplayServicesGetBrightnessFn)(CGDirectDisplayID, float *);
 typedef int (*DisplayServicesSetBrightnessFn)(CGDirectDisplayID, float);
 
@@ -23,10 +22,6 @@ static void *EnsureDisplayServicesLoaded(void) {
         handle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY);
     });
     return handle;
-}
-
-void MTB_PresentSystemModalTouchBar(NSTouchBar *touchBar, NSString * _Nullable identifier) {
-    MTB_PresentSystemModalTouchBarWithPlacement(touchBar, 0, identifier);
 }
 
 void MTB_PresentSystemModalTouchBarWithPlacement(NSTouchBar *touchBar, NSInteger placement, NSString * _Nullable identifier) {
@@ -72,31 +67,6 @@ void MTB_SetSystemModalShowsCloseBox(BOOL showsCloseBox) {
     DFRSystemModalShowsCloseBoxFn fn = (DFRSystemModalShowsCloseBoxFn)dlsym(handle, "DFRSystemModalShowsCloseBoxWhenFrontMost");
     if (fn) {
         fn(showsCloseBox);
-    }
-}
-
-void MTB_AddSystemTrayItem(NSTouchBarItem *item) {
-    EnsureDFRFoundationLoaded();
-    SEL sel = NSSelectorFromString(@"addSystemTrayItem:");
-    if ([NSTouchBarItem respondsToSelector:sel]) {
-        ((void (*)(id, SEL, NSTouchBarItem *))objc_msgSend)([NSTouchBarItem class], sel, item);
-    }
-}
-
-void MTB_RemoveSystemTrayItem(NSTouchBarItem *item) {
-    EnsureDFRFoundationLoaded();
-    SEL sel = NSSelectorFromString(@"removeSystemTrayItem:");
-    if ([NSTouchBarItem respondsToSelector:sel]) {
-        ((void (*)(id, SEL, NSTouchBarItem *))objc_msgSend)([NSTouchBarItem class], sel, item);
-    }
-}
-
-void MTB_SetControlStripPresenceForIdentifier(NSString *identifier, BOOL present) {
-    void *handle = EnsureDFRFoundationLoaded();
-    if (!handle) return;
-    DFRElementSetControlStripPresenceFn fn = (DFRElementSetControlStripPresenceFn)dlsym(handle, "DFRElementSetControlStripPresenceForIdentifier");
-    if (fn) {
-        fn(identifier, present);
     }
 }
 

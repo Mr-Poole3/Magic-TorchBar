@@ -6,7 +6,6 @@ private extension NSTouchBarItem.Identifier {
     static let museButton = NSTouchBarItem.Identifier("com.magictorchbar.muse")
     static let museIconOnly = NSTouchBarItem.Identifier("com.magictorchbar.museIconOnly")
     static let screenshotButton = NSTouchBarItem.Identifier("com.magictorchbar.screenshot")
-    static let customButton = NSTouchBarItem.Identifier("com.magictorchbar.custom")
     static let expandStrip = NSTouchBarItem.Identifier("com.magictorchbar.expandStrip")
     static let overlayClose = NSTouchBarItem.Identifier("com.magictorchbar.overlayClose")
     static let brightness = NSTouchBarItem.Identifier("com.magictorchbar.brightness")
@@ -70,7 +69,6 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private var lastObservedPodcastKey: String?
     private var wasPodcastsPlaying = false
 
-    private weak var customButton: NSButton?
     private weak var muteButton: NSButton?
     private weak var brightnessSliderItem: NSSliderTouchBarItem?
     private weak var volumeSliderItem: NSSliderTouchBarItem?
@@ -86,12 +84,6 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private let musicControlSymbolConfig = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
 
     private(set) var isPresented = false
-    var currentAction: CustomButtonAction = .muse {
-        didSet {
-            updateCustomButtonAppearance()
-        }
-    }
-
     override init() {
         super.init()
         setupWorkspaceObservers()
@@ -413,47 +405,25 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             return makeAppSwitcherItem(identifier: identifier)
 
         case .museButton:
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            let button = NSButton(
-                title: CustomButtonAction.muse.shortTitle,
-                image: CustomButtonAction.muse.iconImage(),
-                target: self,
+            return makeTitleButton(
+                identifier: identifier,
+                title: MuseShortcut.title,
+                image: MuseShortcut.image(),
                 action: #selector(handleMuseTapped)
             )
-            button.imagePosition = .imageLeading
-            item.view = button
-            return item
 
         case .screenshotButton:
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            let button = NSButton(
+            return makeTitleButton(
+                identifier: identifier,
                 title: "截图",
                 image: NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "全屏截图") ?? NSImage(),
-                target: self,
                 action: #selector(handleScreenshotTapped)
             )
-            button.imagePosition = .imageLeading
-            item.view = button
-            return item
-
-        case .customButton:
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            let button = NSButton(
-                title: currentAction.shortTitle,
-                image: currentAction.iconImage(),
-                target: self,
-                action: #selector(handleCustomButtonTapped)
-            )
-            button.imagePosition = .imageLeading
-            button.bezelColor = (currentAction == .muse) ? nil : .systemBlue
-            customButton = button
-            item.view = button
-            return item
 
         case .museIconOnly:
             let item = NSCustomTouchBarItem(identifier: identifier)
             let button = NSButton(
-                image: CustomButtonAction.muse.iconImage(),
+                image: MuseShortcut.image(),
                 target: self,
                 action: #selector(handleMuseTapped)
             )
@@ -871,12 +841,6 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         return target
     }
 
-    private func updateCustomButtonAppearance() {
-        customButton?.title = currentAction.shortTitle
-        customButton?.image = currentAction.iconImage()
-        customButton?.bezelColor = (currentAction == .muse) ? nil : .systemBlue
-    }
-
     // MARK: - Actions
 
     @objc private func handleAppButtonTapped(_ sender: NSButton) {
@@ -906,8 +870,18 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         service.captureFocusedScreenFullscreen()
     }
 
-    @objc private func handleCustomButtonTapped() {
-        service.performCustomAction(currentAction)
+    /// 图标在左、文字在右的按钮 —— Muse 和截图两个按钮的构造完全一样。
+    private func makeTitleButton(
+        identifier: NSTouchBarItem.Identifier,
+        title: String,
+        image: NSImage,
+        action: Selector
+    ) -> NSCustomTouchBarItem {
+        let item = NSCustomTouchBarItem(identifier: identifier)
+        let button = NSButton(title: title, image: image, target: self, action: action)
+        button.imagePosition = .imageLeading
+        item.view = button
+        return item
     }
 
     private func makeIconButton(
@@ -1208,11 +1182,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 return
             }
         } else if !musicService.isRunning && mode == .musicLyrics {
-            if config.isPodcastsEnabled && podcastsService.isPlaying {
-                switchMode(.podcastsPlayer)
-            } else {
-                switchMode(.main)
-            }
+            switchMode(config.isPodcastsEnabled && podcastsService.isPlaying ? .podcastsPlayer : .main)
             return
         }
 
@@ -1244,11 +1214,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
                 return
             }
         } else if !podcastsService.isRunning && mode == .podcastsPlayer {
-            if config.isMusicLyricsEnabled && musicService.isPlaying {
-                switchMode(.musicLyrics)
-            } else {
-                switchMode(.main)
-            }
+            switchMode(config.isMusicLyricsEnabled && musicService.isPlaying ? .musicLyrics : .main)
             return
         }
 

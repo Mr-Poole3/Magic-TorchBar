@@ -70,18 +70,16 @@ struct ControlPanelView: View {
                         .foregroundColor(.accentColor),
                     title: "应用快速切换栏",
                     subtitle: "左侧显示已打开应用的纯图标列表，支持滑动切换",
-                    isOn: $config.isAppSwitcherEnabled,
-                    disabled: !config.isTouchBarEnabled
+                    isOn: $config.isAppSwitcherEnabled
                 )
 
                 Divider()
 
                 ButtonRow(
-                    icon: Image(nsImage: CustomButtonAction.muse.iconImage()),
+                    icon: Image(nsImage: MuseShortcut.image()),
                     title: "Muse 快捷交互",
                     subtitle: "未开启时先启动，点击触发下方所选交互模式",
-                    isOn: $config.isMuseEnabled,
-                    disabled: !config.isTouchBarEnabled
+                    isOn: $config.isMuseEnabled
                 )
 
                 if config.isMuseEnabled {
@@ -104,8 +102,7 @@ struct ControlPanelView: View {
                         .foregroundColor(.accentColor),
                     title: "全屏截图",
                     subtitle: "立即对当前聚焦屏幕截图、播放快门并复制",
-                    isOn: $config.isScreenshotEnabled,
-                    disabled: !config.isTouchBarEnabled
+                    isOn: $config.isScreenshotEnabled
                 )
 
                 Divider()
@@ -116,8 +113,7 @@ struct ControlPanelView: View {
                         .foregroundColor(.pink),
                     title: "Apple Music 歌词联动",
                     subtitle: "Apple Music 播放时显示封面、逐字高亮歌词与播控",
-                    isOn: $config.isMusicLyricsEnabled,
-                    disabled: !config.isTouchBarEnabled
+                    isOn: $config.isMusicLyricsEnabled
                 )
 
                 if config.isMusicLyricsEnabled {
@@ -156,10 +152,10 @@ struct ControlPanelView: View {
                         .foregroundColor(.purple),
                     title: "Apple 播客联动",
                     subtitle: "播客播放时左侧显示封面、名称与博主，右侧支持后退 15s / 暂停 / 快进 30s",
-                    isOn: $config.isPodcastsEnabled,
-                    disabled: !config.isTouchBarEnabled
+                    isOn: $config.isPodcastsEnabled
                 )
             }
+            .disabled(!config.isTouchBarEnabled)
             .padding(12)
             .background(Color(NSColor.controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -194,7 +190,6 @@ private struct ButtonRow<Icon: View>: View {
     let title: String
     let subtitle: String
     @Binding var isOn: Bool
-    let disabled: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -214,7 +209,6 @@ private struct ButtonRow<Icon: View>: View {
             Toggle("", isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .disabled(disabled)
         }
     }
 }

@@ -5,48 +5,27 @@ import CoreAudio
 import CoreGraphics
 import CTouchBarBridge
 
-enum CustomButtonAction: String, CaseIterable {
-    case muse = "Muse 快捷交互"
-    case screenshotToClipboard = "截图到剪贴板"
-    case sleepDisplay = "熄屏锁定"
-    case openTerminal = "打开终端"
+/// Muse 的按钮外观。原先这里是一个可切换动作的枚举，但「切换动作」
+/// 从来没接上过 UI（控制面板里没有选择器），三个分支都是死代码。
+enum MuseShortcut {
+    static let title = "Muse"
 
-    var symbolName: String {
-        switch self {
-        case .muse: return "waveform.circle.fill"
-        case .screenshotToClipboard: return "camera.viewfinder"
-        case .sleepDisplay: return "lock.fill"
-        case .openTerminal: return "terminal.fill"
+    static func image() -> NSImage {
+        let musePath = "/Applications/Muse.app"
+        if FileManager.default.fileExists(atPath: musePath) {
+            let appIcon = NSWorkspace.shared.icon(forFile: musePath)
+            let resized = NSImage(size: NSSize(width: 22, height: 22))
+            resized.lockFocus()
+            appIcon.draw(
+                in: NSRect(x: 0, y: 0, width: 22, height: 22),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0
+            )
+            resized.unlockFocus()
+            return resized
         }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .muse: return "Muse"
-        case .screenshotToClipboard: return "截图"
-        case .sleepDisplay: return "锁屏"
-        case .openTerminal: return "终端"
-        }
-    }
-
-    func iconImage() -> NSImage {
-        if self == .muse {
-            let musePath = "/Applications/Muse.app"
-            if FileManager.default.fileExists(atPath: musePath) {
-                let appIcon = NSWorkspace.shared.icon(forFile: musePath)
-                let resized = NSImage(size: NSSize(width: 22, height: 22))
-                resized.lockFocus()
-                appIcon.draw(
-                    in: NSRect(x: 0, y: 0, width: 22, height: 22),
-                    from: .zero,
-                    operation: .sourceOver,
-                    fraction: 1.0
-                )
-                resized.unlockFocus()
-                return resized
-            }
-        }
-        return NSImage(systemSymbolName: symbolName, accessibilityDescription: rawValue) ?? NSImage()
+        return NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Muse") ?? NSImage()
     }
 }
 
@@ -211,20 +190,6 @@ final class SystemControlService {
             postAuxKey(down: true)
             usleep(25_000)
             postAuxKey(down: false)
-        }
-    }
-
-    func performCustomAction(_ action: CustomButtonAction) {
-        switch action {
-        case .muse:
-            triggerMuseShortcut(mode: TouchBarConfig.shared.museMode)
-        case .screenshotToClipboard:
-            captureFocusedScreenFullscreen()
-        case .sleepDisplay:
-            runProcess("/usr/bin/pmset", arguments: ["displaysleepnow"])
-        case .openTerminal:
-            let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
-            NSWorkspace.shared.openApplication(at: terminalURL, configuration: NSWorkspace.OpenConfiguration())
         }
     }
 
@@ -453,12 +418,4 @@ final class SystemControlService {
         }
     }
 
-    private func runProcess(_ path: String, arguments: [String]) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            try? process.run()
-        }
-    }
 }
